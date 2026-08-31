@@ -19,6 +19,7 @@ class Settings:
     deepl_api_key: str
     deepl_free_api: bool
     elevenlabs_api_key: str | None
+    openai_api_key: str | None
     turso_database_url: str | None
     turso_auth_token: str | None
     turso_remote_only: bool
@@ -102,6 +103,7 @@ def load_settings() -> Settings:
         deepl_api_key=deepl_api_key,
         deepl_free_api=_env_bool("DEEPL_FREE_API"),
         elevenlabs_api_key=os.getenv("ELEVENLABS_API_KEY") or None,
+        openai_api_key=os.getenv("OPENAI_API_KEY") or None,
         turso_database_url=turso_database_url,
         turso_auth_token=turso_auth_token,
         turso_remote_only=_env_bool("TURSO_REMOTE_ONLY"),
