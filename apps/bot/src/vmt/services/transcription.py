@@ -16,7 +16,7 @@ from vmt.settings import Settings
 log = logging.getLogger(__name__)
 
 # status codes worth trying again, rate limited or the server is just having a bad time
-_ELEVENLABS_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 
 class EmptyTranscriptionError(Exception):
@@ -32,13 +32,49 @@ class TranscriptionProvider(Protocol):
 def _should_retry_elevenlabs(exc: Exception) -> bool:
     # retry rate limits, server hiccups and dropped connections, never bad auth or bad input
     if isinstance(exc, ApiError):
-        return (
-            exc.status_code is None
-            or exc.status_code in _ELEVENLABS_RETRYABLE_STATUS_CODES
-        )
+        return exc.status_code is None or exc.status_code in _RETRYABLE_STATUS_CODES
     return isinstance(
         exc, (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError)
     )
+
+
+def _should_retry_openai(exc: Exception) -> bool:
+    # same idea as elevenlabs: retry rate limits and server hiccups, never bad auth
+    import openai
+
+    if isinstance(exc, openai.APIStatusError):
+        return exc.status_code in _RETRYABLE_STATUS_CODES
+    return isinstance(exc, openai.APIConnectionError)
+
+
+class OpenAIProvider:
+    """openai speech-to-text via the official sdk"""
+
+    name = "openai"
+
+    def __init__(self, api_key: str):
+        from openai import OpenAI
+
+        # max_retries=0 because retry_with_backoff handles retries for us
+        self._client = OpenAI(api_key=api_key, max_retries=0)
+
+    def _transcribe_sync(self, audio_bytes: bytes) -> str:
+        # discord voice messages are ogg/opus, the filename tells openai the format
+        result = self._client.audio.transcriptions.create(
+            model="gpt-4o-transcribe",
+            file=("voice-message.ogg", io.BytesIO(audio_bytes)),
+        )
+        text = getattr(result, "text", None)
+        if not text or not text.strip():
+            raise EmptyTranscriptionError("OpenAI returned an empty transcript")
+        return text.strip()
+
+    async def transcribe(self, audio_bytes: bytes) -> str:
+        return await retry_with_backoff(
+            lambda: asyncio.to_thread(self._transcribe_sync, audio_bytes),
+            should_retry=_should_retry_openai,
+            label="openai transcribe",
+        )
 
 
 class ElevenLabsProvider:
@@ -98,8 +134,14 @@ class GoogleProvider:
 
 
 def get_provider(settings: Settings) -> TranscriptionProvider:
+    if settings.openai_api_key:
+        log.info("Using OpenAI for transcription")
+        return OpenAIProvider(settings.openai_api_key)
     if settings.elevenlabs_api_key:
         log.info("Using ElevenLabs Scribe for transcription")
         return ElevenLabsProvider(settings.elevenlabs_api_key)
-    log.info("ELEVENLABS_API_KEY not set, using Google Web Speech for transcription")
+    log.info(
+        "OPENAI_API_KEY and ELEVENLABS_API_KEY not set, "
+        "using Google Web Speech for transcription"
+    )
     return GoogleProvider()
