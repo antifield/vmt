@@ -13,12 +13,12 @@ on:
 
 jobs:
   format:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -31,12 +31,12 @@ jobs:
         run: bun run fmt:check
 
   typecheck:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -49,12 +49,12 @@ jobs:
         run: bun run check
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: apps/web
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -69,7 +69,7 @@ jobs:
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [format, typecheck, build]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: apps/web
@@ -81,7 +81,7 @@ jobs:
         run: echo "present=${{ secrets.CLOUDFLARE_API_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
         working-directory: .
 
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
         if: steps.cf.outputs.present == 'true'
 
       - uses: oven-sh/setup-bun@v2
