@@ -134,6 +134,7 @@ def _openai_status_error(cls, status_code):
     return cls("nope", response=response, body=None)
 
 
+# one per sdk, and between them both status codes
 @pytest.mark.parametrize("sdk", ["elevenlabs", "openai"])
 async def test_fallback_logs_auth_failures_as_errors(caplog, sdk):
     import openai
@@ -141,7 +142,7 @@ async def test_fallback_logs_auth_failures_as_errors(caplog, sdk):
     error = (
         ApiError(status_code=401, body="bad key")
         if sdk == "elevenlabs"
-        else _openai_status_error(openai.AuthenticationError, 401)
+        else _openai_status_error(openai.PermissionDeniedError, 403)
     )
     first = _StubProvider("first", error)
     second = _StubProvider("second", "hello")
@@ -151,6 +152,16 @@ async def test_fallback_logs_auth_failures_as_errors(caplog, sdk):
     [record] = caplog.records
     assert record.levelno == logging.ERROR
     assert "key looks wrong" in record.getMessage()
+
+
+async def test_fallback_logs_other_failures_as_warnings(caplog):
+    # a server error is an outage, not a bad key
+    first = _StubProvider("first", ApiError(status_code=500, body="boom"))
+    second = _StubProvider("second", "hello")
+    with caplog.at_level(logging.WARNING):
+        await transcribe_with_fallback([first, second], b"audio")
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
 
 
 async def _cached(db, provider="second"):
