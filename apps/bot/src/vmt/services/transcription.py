@@ -10,6 +10,7 @@ import pydub
 import speech_recognition as sr
 from elevenlabs.core.api_error import ApiError
 
+from vmt.cache import Cache
 from vmt.services.retry import retry_with_backoff
 from vmt.settings import Settings
 
@@ -17,6 +18,12 @@ log = logging.getLogger(__name__)
 
 # status codes worth trying again, rate limited or the server is just having a bad time
 _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+# the key was rejected or isn't allowed to do this, retrying won't help
+_AUTH_STATUS_CODES = {401, 403}
+
+# upgrade attempts remembered per run, cleared past this so the set can't grow forever
+_MAX_UPGRADE_TRIED = 10_000
 
 
 class EmptyTranscriptionError(Exception):
@@ -45,6 +52,28 @@ def _should_retry_openai(exc: Exception) -> bool:
     if isinstance(exc, openai.APIStatusError):
         return exc.status_code in _RETRYABLE_STATUS_CODES
     return isinstance(exc, openai.APIConnectionError)
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    # openai's AuthenticationError and PermissionDeniedError are APIStatusErrors too
+    import openai
+
+    if isinstance(exc, (ApiError, openai.APIStatusError)):
+        return exc.status_code in _AUTH_STATUS_CODES
+    return False
+
+
+def _log_failure(provider: TranscriptionProvider, exc: Exception, doing: str) -> None:
+    # a bad key never fixes itself, so it gets error level where someone will see it
+    if _is_auth_error(exc):
+        log.error(
+            "%s rejected our credentials, the api key looks wrong, %s: %s",
+            provider.name,
+            doing,
+            exc,
+        )
+    else:
+        log.warning("%s transcription failed, %s: %s", provider.name, doing, exc)
 
 
 class OpenAIProvider:
@@ -170,11 +199,52 @@ async def transcribe_with_fallback(
             raise
         except Exception as exc:
             if index == len(providers) - 1:
+                # a bad key on the last provider matters most, it's the one nobody covers
+                if _is_auth_error(exc):
+                    _log_failure(provider, exc, "no providers left")
                 raise
-            log.warning(
-                "%s transcription failed, falling back to %s: %s",
-                provider.name,
-                providers[index + 1].name,
-                exc,
-            )
+            _log_failure(provider, exc, f"falling back to {providers[index + 1].name}")
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def upgrade_cached_transcript(
+    providers: list[TranscriptionProvider],
+    cache: Cache,
+    checksum: str,
+    audio_bytes: bytes,
+    duration: float,
+    cached_provider: str,
+    *,
+    tried: set[str],
+) -> str | None:
+    """retry the top provider for a transcript it didn't make, None if we keep the cached one
+
+    meant to run in the background after the cached transcript was sent. that covers
+    fallback transcripts and, after TRANSCRIPTION_PROVIDERS is reordered, every older
+    one. on success the cached transcript is replaced and its translations are dropped
+    because they were made from the old text. any failure, an empty transcript
+    included, leaves the cache alone. tried holds the clips already given a go, so
+    each clip costs at most one paid attempt per run
+    """
+    top = providers[0]
+    # with one provider there is no better one to go back to
+    if len(providers) < 2 or cached_provider == top.name or checksum in tried:
+        return None
+    if len(tried) >= _MAX_UPGRADE_TRIED:
+        tried.clear()
+    tried.add(checksum)
+    try:
+        text = await top.transcribe(audio_bytes)
+    except Exception as exc:
+        _log_failure(top, exc, "keeping the cached transcript")
+        return None
+    # translations go first: if the save then fails, the old transcript is left with
+    # none and they're made again from it, never old translations on new text
+    try:
+        await cache.delete_translations(checksum)
+        await cache.store_transcript(checksum, text, top.name, duration)
+    except Exception:
+        log.exception("could not save the upgraded transcript, keeping the cached one")
+        return None
+    log.info("upgraded cached transcript from %s to %s", cached_provider, top.name)
+    return text

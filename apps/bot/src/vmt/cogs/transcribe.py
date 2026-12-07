@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from vmt.cache import checksum_of
 from vmt.services.transcription import (
     EmptyTranscriptionError,
     transcribe_with_fallback,
+    upgrade_cached_transcript,
 )
 
 log = logging.getLogger(__name__)
@@ -197,6 +199,10 @@ class Transcriber(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config = self.load_config()
+        # clips whose cached transcript already had an upgrade attempt this run
+        self.upgrade_tried: set[str] = set()
+        # running upgrades, held so the event loop doesn't drop them mid-flight
+        self._upgrades: set[asyncio.Task] = set()
         self.max_duration = bot.settings.max_voice_message_duration
 
         # who picked which message and when, so we can forget stale picks later
@@ -219,6 +225,27 @@ class Transcriber(commands.Cog):
 
     async def cog_unload(self):
         self.bot.tree.remove_command(self.select_menu.name, type=self.select_menu.type)
+        for upgrade in self._upgrades:
+            upgrade.cancel()
+
+    def _start_upgrade(
+        self, checksum: str, audio_bytes: bytes, duration: float, cached_provider: str
+    ) -> None:
+        # the top provider gets another go in the background for next time.
+        # free for the user, so no quota or usage
+        upgrade = asyncio.create_task(
+            upgrade_cached_transcript(
+                self.bot.providers,
+                self.bot.cache,
+                checksum,
+                audio_bytes,
+                duration,
+                cached_provider,
+                tried=self.upgrade_tried,
+            )
+        )
+        self._upgrades.add(upgrade)
+        upgrade.add_done_callback(self._upgrades.discard)
 
     def load_config(self):
         config_path = os.path.join(
@@ -459,6 +486,11 @@ class Transcriber(commands.Cog):
                 view.message = await interaction.followup.send(
                     embed=view.create_embed(), view=view, ephemeral=not public
                 )
+
+            # only once this request is done with the cached transcript and its
+            # translation, so it can't save an old-text translation after the upgrade
+            if cached is not None:
+                self._start_upgrade(checksum, audio_bytes, duration, cached[1])
 
         except EmptyTranscriptionError:
             await interaction.followup.send(

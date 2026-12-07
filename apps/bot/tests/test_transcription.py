@@ -1,7 +1,11 @@
 import dataclasses
+import logging
 
+import httpx
 import pytest
+from elevenlabs.core.api_error import ApiError
 
+from vmt.cache import Cache, checksum_of
 from vmt.services.transcription import (
     ElevenLabsProvider,
     EmptyTranscriptionError,
@@ -9,6 +13,7 @@ from vmt.services.transcription import (
     OpenAIProvider,
     get_providers,
     transcribe_with_fallback,
+    upgrade_cached_transcript,
 )
 from vmt.settings import Settings
 
@@ -121,3 +126,157 @@ async def test_openai_provider_raises_on_empty_transcript(monkeypatch):
     monkeypatch.setattr(provider, "_client", _fake_client("   "))
     with pytest.raises(EmptyTranscriptionError):
         await provider.transcribe(b"fake-ogg-bytes")
+
+
+def _openai_status_error(cls, status_code):
+    request = httpx.Request("POST", "https://api.openai.com/v1/audio/transcriptions")
+    response = httpx.Response(status_code, request=request)
+    return cls("nope", response=response, body=None)
+
+
+# one per sdk, and between them both status codes
+@pytest.mark.parametrize("sdk", ["elevenlabs", "openai"])
+async def test_fallback_logs_auth_failures_as_errors(caplog, sdk):
+    import openai
+
+    error = (
+        ApiError(status_code=401, body="bad key")
+        if sdk == "elevenlabs"
+        else _openai_status_error(openai.PermissionDeniedError, 403)
+    )
+    first = _StubProvider("first", error)
+    second = _StubProvider("second", "hello")
+    with caplog.at_level(logging.WARNING):
+        result = await transcribe_with_fallback([first, second], b"audio")
+    assert result == ("hello", "second")
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "key looks wrong" in record.getMessage()
+
+
+async def test_fallback_logs_other_failures_as_warnings(caplog):
+    # a server error is an outage, not a bad key
+    first = _StubProvider("first", ApiError(status_code=500, body="boom"))
+    second = _StubProvider("second", "hello")
+    with caplog.at_level(logging.WARNING):
+        await transcribe_with_fallback([first, second], b"audio")
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+
+
+async def _cached(db, provider="second"):
+    cache = Cache(db)
+    checksum = checksum_of(b"audio")
+    await cache.store_transcript(checksum, "old text", provider, 4.0)
+    await cache.store_translation(checksum, "DE", "alter text")
+    return cache, checksum
+
+
+async def test_upgrade_replaces_transcript_and_clears_translations(db):
+    cache, checksum = await _cached(db)
+    first = _StubProvider("first", "better text")
+    second = _StubProvider("second", "unused")
+
+    text = await upgrade_cached_transcript(
+        [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
+    )
+
+    assert text == "better text"
+    assert await cache.get_transcript(checksum) == ("better text", "first")
+    assert await cache.get_translation(checksum, "DE") is None
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("down"), EmptyTranscriptionError("nothing said")]
+)
+async def test_upgrade_failure_keeps_cached_transcript(db, error):
+    cache, checksum = await _cached(db)
+    first = _StubProvider("first", error)
+    second = _StubProvider("second", "unused")
+
+    text = await upgrade_cached_transcript(
+        [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
+    )
+
+    assert text is None
+    assert await cache.get_transcript(checksum) == ("old text", "second")
+    assert await cache.get_translation(checksum, "DE") == "alter text"
+
+
+async def test_upgrade_skips_top_provider_hits(db):
+    cache, checksum = await _cached(db, provider="first")
+    first = _StubProvider("first", "unused")
+    second = _StubProvider("second", "unused")
+
+    text = await upgrade_cached_transcript(
+        [first, second], cache, checksum, b"audio", 4.0, "first", tried=set()
+    )
+
+    assert text is None
+    assert first.calls == 0
+    assert await cache.get_translation(checksum, "DE") == "alter text"
+
+
+async def test_upgrade_skips_single_provider_setups(db):
+    cache, checksum = await _cached(db, provider="elevenlabs")
+    only = _StubProvider("google", "unused")
+
+    text = await upgrade_cached_transcript(
+        [only], cache, checksum, b"audio", 4.0, "elevenlabs", tried=set()
+    )
+
+    assert text is None
+    assert only.calls == 0
+
+
+async def test_upgrade_is_tried_once_per_clip(db):
+    cache, checksum = await _cached(db)
+    first = _StubProvider("first", RuntimeError("down"))
+    second = _StubProvider("second", "unused")
+    tried: set[str] = set()
+
+    for _ in range(2):
+        await upgrade_cached_transcript(
+            [first, second], cache, checksum, b"audio", 4.0, "second", tried=tried
+        )
+
+    assert first.calls == 1
+
+
+@pytest.mark.parametrize("broken_step", ["delete_translations", "store_transcript"])
+async def test_upgrade_save_failure_never_mixes_old_and_new(
+    db, monkeypatch, caplog, broken_step
+):
+    cache, checksum = await _cached(db)
+
+    async def broken(*args):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(cache, broken_step, broken)
+
+    with caplog.at_level(logging.WARNING):
+        text = await upgrade_cached_transcript(
+            [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
+            cache,
+            checksum,
+            b"audio",
+            4.0,
+            "second",
+            tried=set(),
+        )
+
+    assert text is None
+    assert await cache.get_transcript(checksum) == ("old text", "second")
+    # the old transcript keeps its own translation or has none, never the reverse
+    assert await cache.get_translation(checksum, "DE") in ("alter text", None)
+    [record] = caplog.records
+    assert "could not save the upgraded transcript" in record.getMessage()
+
+
+async def test_fallback_logs_bad_key_on_the_last_provider(caplog):
+    only = _StubProvider("only", ApiError(status_code=401, body="bad key"))
+    with caplog.at_level(logging.WARNING), pytest.raises(ApiError):
+        await transcribe_with_fallback([only], b"audio")
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "key looks wrong" in record.getMessage()

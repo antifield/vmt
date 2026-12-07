@@ -74,3 +74,9 @@ class Cache:
             """,
             (checksum, target_lang, translated, _now()),
         )
+
+    async def delete_translations(self, checksum: str) -> None:
+        """forget every translation of a clip, for when its transcript changed"""
+        await self.db.execute(
+            "DELETE FROM translation_cache WHERE checksum = ?", (checksum,)
+        )
