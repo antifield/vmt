@@ -9,6 +9,10 @@ from dotenv import load_dotenv
 log = logging.getLogger(__name__)
 
 
+# every transcription provider we know
+TRANSCRIPTION_PROVIDER_NAMES = ("elevenlabs", "openai", "google")
+
+
 class SettingsError(RuntimeError):
     """something in the env is missing or wrong, message already says what to fix"""
 
@@ -19,6 +23,9 @@ class Settings:
     deepl_api_key: str
     deepl_free_api: bool
     elevenlabs_api_key: str | None
+    openai_api_key: str | None
+    # providers to try in order, already filtered down to the usable ones
+    transcription_providers: tuple[str, ...]
     turso_database_url: str | None
     turso_auth_token: str | None
     turso_remote_only: bool
@@ -32,6 +39,46 @@ def _env_bool(name: str, default: bool = False) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _transcription_providers(
+    raw: str | None, keys: dict[str, str | None], errors: list[str]
+) -> tuple[str, ...]:
+    """work out which providers to try, in order
+
+    unset keeps the old behaviour: elevenlabs when it has a key, otherwise google.
+    a key on its own never picks a provider, so a stray OPENAI_API_KEY changes nothing
+    """
+    if not raw or not raw.strip():
+        return ("elevenlabs",) if keys["elevenlabs"] else ("google",)
+
+    names = [name.strip().lower() for name in raw.split(",") if name.strip()]
+    unknown = [name for name in names if name not in TRANSCRIPTION_PROVIDER_NAMES]
+    if unknown:
+        errors.append(
+            f"TRANSCRIPTION_PROVIDERS has unknown providers {unknown!r}, "
+            f"pick from {', '.join(TRANSCRIPTION_PROVIDER_NAMES)}"
+        )
+        return ()
+
+    usable: list[str] = []
+    for name in dict.fromkeys(names):
+        # google is the free one and needs no key
+        if name == "google" or keys[name]:
+            usable.append(name)
+        else:
+            log.warning(
+                "TRANSCRIPTION_PROVIDERS lists %s but %s_API_KEY is not set, "
+                "skipping it",
+                name,
+                name.upper(),
+            )
+    if not usable:
+        errors.append(
+            "TRANSCRIPTION_PROVIDERS has no usable provider, "
+            "set an api key for one of them or add google"
+        )
+    return tuple(usable)
 
 
 def load_settings() -> Settings:
@@ -88,6 +135,14 @@ def load_settings() -> Settings:
             "use a plain local database instead"
         )
 
+    elevenlabs_api_key = os.getenv("ELEVENLABS_API_KEY") or None
+    openai_api_key = os.getenv("OPENAI_API_KEY") or None
+    transcription_providers = _transcription_providers(
+        os.getenv("TRANSCRIPTION_PROVIDERS"),
+        {"elevenlabs": elevenlabs_api_key, "openai": openai_api_key},
+        errors,
+    )
+
     if errors:
         raise SettingsError(
             "config problems, fix these and try again:\n- " + "\n- ".join(errors)
@@ -101,7 +156,9 @@ def load_settings() -> Settings:
         bot_token=bot_token,
         deepl_api_key=deepl_api_key,
         deepl_free_api=_env_bool("DEEPL_FREE_API"),
-        elevenlabs_api_key=os.getenv("ELEVENLABS_API_KEY") or None,
+        elevenlabs_api_key=elevenlabs_api_key,
+        openai_api_key=openai_api_key,
+        transcription_providers=transcription_providers,
         turso_database_url=turso_database_url,
         turso_auth_token=turso_auth_token,
         turso_remote_only=_env_bool("TURSO_REMOTE_ONLY"),

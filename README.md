@@ -34,7 +34,7 @@ Responses are only visible to you by default; set `public: true` to post them to
 
 ## How it works
 
-Voice messages are decoded with [pydub](https://github.com/jiaaro/pydub) (via FFmpeg) and transcribed with [ElevenLabs Scribe](https://elevenlabs.io/speech-to-text) when an API key is configured, falling back to Google Speech Recognition through [SpeechRecognition](https://github.com/Uberi/speech_recognition) otherwise. Translations use the [DeepL API](https://developers.deepl.com/docs).
+Voice messages are decoded with [pydub](https://github.com/jiaaro/pydub) (via FFmpeg) and transcribed with [ElevenLabs Scribe](https://elevenlabs.io/speech-to-text) when an API key is configured, falling back to Google Speech Recognition through [SpeechRecognition](https://github.com/Uberi/speech_recognition) otherwise. Set `TRANSCRIPTION_PROVIDERS` to choose providers in order, including [OpenAI](https://platform.openai.com/docs/guides/speech-to-text) (`gpt-4o-transcribe`), with fallback to the next one on errors. Translations use the [DeepL API](https://developers.deepl.com/docs).
 
 Every clip is checksummed and cached in a [libsql](https://github.com/tursodatabase/libsql) database (a local file by default, or [Turso](https://turso.tech/) remotely), so the same voice message is never transcribed twice — and cache hits never count against usage quotas. Optional per-user daily quotas (in seconds of audio) keep public instances abuse-proof.
 
@@ -63,7 +63,9 @@ Every clip is checksummed and cached in a [libsql](https://github.com/tursodatab
 | `BOT_TOKEN`                  | Your Discord bot token from the [Developer Portal](https://discord.com/developers/applications)                    |
 | `DEEPL_API_KEY`              | Your [DeepL API](https://www.deepl.com/pro-api) key                                                                |
 | `DEEPL_FREE_API`             | Set to `true` if using DeepL's free tier (it uses a separate endpoint, `api-free.deepl.com`); defaults to `false`  |
-| `ELEVENLABS_API_KEY`         | *Optional.* [ElevenLabs](https://elevenlabs.io/) key for Scribe transcription; unset falls back to free Google Speech Recognition |
+| `OPENAI_API_KEY`             | *Optional.* [OpenAI](https://platform.openai.com/) key for `gpt-4o-transcribe` transcription; only used when `TRANSCRIPTION_PROVIDERS` lists `openai` |
+| `ELEVENLABS_API_KEY`         | *Optional.* [ElevenLabs](https://elevenlabs.io/) key for Scribe transcription |
+| `TRANSCRIPTION_PROVIDERS`    | *Optional.* Comma-separated providers to try in order (`elevenlabs`, `openai`, `google`), for example `elevenlabs,openai,google`. On an error the next one is tried; providers without a key are skipped. Unset uses ElevenLabs if its key is set, otherwise free Google Speech Recognition |
 | `TURSO_DATABASE_URL`         | *Optional.* Remote [Turso](https://turso.tech/) database URL; unset uses a local file at `data/vmt.db`             |
 | `TURSO_AUTH_TOKEN`           | *Optional.* Auth token for the Turso database                                                                      |
 | `DAILY_LIMIT_SECONDS`        | *Optional.* Per-user daily audio quota in seconds; unset means unlimited                                            |

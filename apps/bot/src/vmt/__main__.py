@@ -7,7 +7,7 @@ from discord.ext import commands
 
 from vmt.cache import Cache
 from vmt.db import Database
-from vmt.services.transcription import get_provider
+from vmt.services.transcription import get_providers
 from vmt.services.translation import Translator
 from vmt.settings import Settings, SettingsError, load_settings
 from vmt.usage import UsageTracker
@@ -31,7 +31,7 @@ class Bot(commands.Bot):
             auth_token=settings.turso_auth_token,
             remote_only=settings.turso_remote_only,
         )
-        self.provider = get_provider(settings)
+        self.providers = get_providers(settings)
         self.translator = Translator(
             settings.deepl_api_key, use_free_api=settings.deepl_free_api
         )

@@ -9,7 +9,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from vmt.cache import checksum_of
-from vmt.services.transcription import EmptyTranscriptionError
+from vmt.services.transcription import (
+    EmptyTranscriptionError,
+    transcribe_with_fallback,
+)
 
 log = logging.getLogger(__name__)
 
@@ -406,9 +409,11 @@ class Transcriber(commands.Cog):
                     )
                     return
 
-                transcribed_text = await self.bot.provider.transcribe(audio_bytes)
+                transcribed_text, provider_name = await transcribe_with_fallback(
+                    self.bot.providers, audio_bytes
+                )
                 await self.bot.cache.store_transcript(
-                    checksum, transcribed_text, self.bot.provider.name, duration
+                    checksum, transcribed_text, provider_name, duration
                 )
                 await self.bot.usage.record_usage(interaction.user.id, duration)
 
