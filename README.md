@@ -34,7 +34,7 @@ Responses are only visible to you by default; set `public: true` to post them to
 
 ## How it works
 
-Voice messages are decoded with [pydub](https://github.com/jiaaro/pydub) (via FFmpeg) and transcribed with [OpenAI](https://platform.openai.com/docs/guides/speech-to-text) (`gpt-4o-transcribe`) or [ElevenLabs Scribe](https://elevenlabs.io/speech-to-text) when an API key is configured (OpenAI wins if both are set), falling back to Google Speech Recognition through [SpeechRecognition](https://github.com/Uberi/speech_recognition) otherwise. Translations use the [DeepL API](https://developers.deepl.com/docs).
+Voice messages are decoded with [pydub](https://github.com/jiaaro/pydub) (via FFmpeg) and transcribed with [ElevenLabs Scribe](https://elevenlabs.io/speech-to-text) when an API key is configured, falling back to Google Speech Recognition through [SpeechRecognition](https://github.com/Uberi/speech_recognition) otherwise. Set `TRANSCRIPTION_PROVIDERS` to choose providers in order, including [OpenAI](https://platform.openai.com/docs/guides/speech-to-text) (`gpt-4o-transcribe`), with fallback to the next one on errors. Translations use the [DeepL API](https://developers.deepl.com/docs).
 
 Every clip is checksummed and cached in a [libsql](https://github.com/tursodatabase/libsql) database (a local file by default, or [Turso](https://turso.tech/) remotely), so the same voice message is never transcribed twice — and cache hits never count against usage quotas. Optional per-user daily quotas (in seconds of audio) keep public instances abuse-proof.
 
