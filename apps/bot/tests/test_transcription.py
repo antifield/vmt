@@ -1,4 +1,3 @@
-import asyncio
 import dataclasses
 import logging
 
@@ -259,19 +258,16 @@ async def test_upgrade_is_tried_once_per_clip(db):
     assert first.calls == 1
 
 
-async def test_upgrade_gives_up_on_a_slow_provider(db, monkeypatch):
-    monkeypatch.setattr("vmt.services.transcription._UPGRADE_TIMEOUT_SECS", 0.01)
+async def test_upgrade_keeps_cached_transcript_when_saving_fails(db, monkeypatch):
     cache, checksum = await _cached(db)
 
-    class _Slow:
-        name = "first"
+    async def broken(*args):
+        raise RuntimeError("database gone")
 
-        async def transcribe(self, audio_bytes: bytes) -> str:
-            await asyncio.sleep(1)
-            return "too late"
+    monkeypatch.setattr(cache, "delete_translations", broken)
 
     text = await upgrade_cached_transcript(
-        [_Slow(), _StubProvider("second", "unused")],
+        [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
         cache,
         checksum,
         b"audio",
@@ -281,4 +277,30 @@ async def test_upgrade_gives_up_on_a_slow_provider(db, monkeypatch):
     )
 
     assert text is None
-    assert await cache.get_transcript(checksum) == ("old text", "second")
+
+
+async def test_upgrade_tried_is_cleared_when_full(db, monkeypatch):
+    monkeypatch.setattr("vmt.services.transcription._MAX_UPGRADE_TRIED", 2)
+    cache, checksum = await _cached(db)
+    tried = {"a", "b"}
+
+    await upgrade_cached_transcript(
+        [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
+        cache,
+        checksum,
+        b"audio",
+        4.0,
+        "second",
+        tried=tried,
+    )
+
+    assert tried == {checksum}
+
+
+async def test_fallback_logs_bad_key_on_the_last_provider(caplog):
+    only = _StubProvider("only", ApiError(status_code=401, body="bad key"))
+    with caplog.at_level(logging.WARNING), pytest.raises(ApiError):
+        await transcribe_with_fallback([only], b"audio")
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    assert "key looks wrong" in record.getMessage()

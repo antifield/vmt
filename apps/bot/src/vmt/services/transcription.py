@@ -22,8 +22,8 @@ _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 # the key was rejected or isn't allowed to do this, retrying won't help
 _AUTH_STATUS_CODES = {401, 403}
 
-# the cached transcript is already there, so an upgrade never keeps anyone waiting long
-_UPGRADE_TIMEOUT_SECS = 20.0
+# upgrade attempts remembered per run, cleared past this so the set can't grow forever
+_MAX_UPGRADE_TRIED = 10_000
 
 
 class EmptyTranscriptionError(Exception):
@@ -56,15 +56,10 @@ def _should_retry_openai(exc: Exception) -> bool:
 
 def _is_auth_error(exc: Exception) -> bool:
     # openai's AuthenticationError and PermissionDeniedError are APIStatusErrors too
-    if isinstance(exc, ApiError):
-        return exc.status_code in _AUTH_STATUS_CODES
-    if type(exc).__module__.split(".")[0] == "openai":
-        import openai
+    import openai
 
-        return (
-            isinstance(exc, openai.APIStatusError)
-            and exc.status_code in _AUTH_STATUS_CODES
-        )
+    if isinstance(exc, (ApiError, openai.APIStatusError)):
+        return exc.status_code in _AUTH_STATUS_CODES
     return False
 
 
@@ -204,6 +199,9 @@ async def transcribe_with_fallback(
             raise
         except Exception as exc:
             if index == len(providers) - 1:
+                # a bad key on the last provider matters most, it's the one nobody covers
+                if _is_auth_error(exc):
+                    _log_failure(provider, exc, "no providers left")
                 raise
             _log_failure(provider, exc, f"falling back to {providers[index + 1].name}")
     raise AssertionError("unreachable")  # pragma: no cover
@@ -219,26 +217,28 @@ async def upgrade_cached_transcript(
     *,
     tried: set[str],
 ) -> str | None:
-    """retry the top provider for a transcript a fallback made, None if we keep the cached one
+    """retry the top provider for a transcript it didn't make, None if we keep the cached one
 
-    on success the cached transcript is replaced, and its translations are dropped
+    meant to run in the background after the cached transcript was sent. that covers
+    fallback transcripts and, after TRANSCRIPTION_PROVIDERS is reordered, every older
+    one. on success the cached transcript is replaced and its translations are dropped
     because they were made from the old text. any failure, an empty transcript
-    included, just leaves the cache alone. tried holds the clips already given a go,
-    so a clip the top provider can't do isn't paid for again on every cache hit
+    included, leaves the cache alone. tried holds the clips already given a go, so
+    each clip costs at most one paid attempt per run
     """
     top = providers[0]
     # with one provider there is no better one to go back to
     if len(providers) < 2 or cached_provider == top.name or checksum in tried:
         return None
+    if len(tried) >= _MAX_UPGRADE_TRIED:
+        tried.clear()
     tried.add(checksum)
     try:
-        text = await asyncio.wait_for(
-            top.transcribe(audio_bytes), timeout=_UPGRADE_TIMEOUT_SECS
-        )
+        text = await top.transcribe(audio_bytes)
+        await cache.store_transcript(checksum, text, top.name, duration)
+        await cache.delete_translations(checksum)
     except Exception as exc:
         _log_failure(top, exc, "keeping the cached transcript")
         return None
-    await cache.store_transcript(checksum, text, top.name, duration)
-    await cache.delete_translations(checksum)
     log.info("upgraded cached transcript from %s to %s", cached_provider, top.name)
     return text

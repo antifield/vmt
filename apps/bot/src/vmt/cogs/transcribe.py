@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -198,8 +199,10 @@ class Transcriber(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config = self.load_config()
-        # clips whose fallback transcript already had an upgrade attempt this run
+        # clips whose cached transcript already had an upgrade attempt this run
         self.upgrade_tried: set[str] = set()
+        # running upgrades, held so the event loop doesn't drop them mid-flight
+        self._upgrades: set[asyncio.Task] = set()
         self.max_duration = bot.settings.max_voice_message_duration
 
         # who picked which message and when, so we can forget stale picks later
@@ -396,18 +399,21 @@ class Transcriber(commands.Cog):
 
             if from_cache:
                 transcribed_text, cached_provider = cached
-                # a fallback made this transcript, give the top provider another go.
-                # free for the user, so no quota check or usage here
-                upgraded = await upgrade_cached_transcript(
-                    self.bot.providers,
-                    self.bot.cache,
-                    checksum,
-                    audio_bytes,
-                    duration,
-                    cached_provider,
-                    tried=self.upgrade_tried,
+                # the cached one goes out now, the top provider gets another go in the
+                # background for next time. free for the user, so no quota or usage
+                upgrade = asyncio.create_task(
+                    upgrade_cached_transcript(
+                        self.bot.providers,
+                        self.bot.cache,
+                        checksum,
+                        audio_bytes,
+                        duration,
+                        cached_provider,
+                        tried=self.upgrade_tried,
+                    )
                 )
-                transcribed_text = upgraded or transcribed_text
+                self._upgrades.add(upgrade)
+                upgrade.add_done_callback(self._upgrades.discard)
             else:
                 allowed, seconds_remaining = await self.bot.usage.check_quota(
                     interaction.user.id, duration
