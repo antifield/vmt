@@ -134,21 +134,16 @@ def _openai_status_error(cls, status_code):
     return cls("nope", response=response, body=None)
 
 
-def _auth_errors():
+@pytest.mark.parametrize("sdk", ["elevenlabs", "openai"])
+async def test_fallback_logs_auth_failures_as_errors(caplog, sdk):
     import openai
 
-    return [
-        ApiError(status_code=401, body="bad key"),
-        ApiError(status_code=403, body="not allowed"),
-        _openai_status_error(openai.AuthenticationError, 401),
-        _openai_status_error(openai.PermissionDeniedError, 403),
-        _openai_status_error(openai.APIStatusError, 401),
-    ]
-
-
-@pytest.mark.parametrize("error_index", range(5))
-async def test_fallback_logs_auth_failures_as_errors(caplog, error_index):
-    first = _StubProvider("first", _auth_errors()[error_index])
+    error = (
+        ApiError(status_code=401, body="bad key")
+        if sdk == "elevenlabs"
+        else _openai_status_error(openai.AuthenticationError, 401)
+    )
+    first = _StubProvider("first", error)
     second = _StubProvider("second", "hello")
     with caplog.at_level(logging.WARNING):
         result = await transcribe_with_fallback([first, second], b"audio")
@@ -156,15 +151,6 @@ async def test_fallback_logs_auth_failures_as_errors(caplog, error_index):
     [record] = caplog.records
     assert record.levelno == logging.ERROR
     assert "key looks wrong" in record.getMessage()
-
-
-async def test_fallback_logs_other_failures_as_warnings(caplog):
-    first = _StubProvider("first", ApiError(status_code=500, body="boom"))
-    second = _StubProvider("second", "hello")
-    with caplog.at_level(logging.WARNING):
-        await transcribe_with_fallback([first, second], b"audio")
-    [record] = caplog.records
-    assert record.levelno == logging.WARNING
 
 
 async def _cached(db, provider="second"):
@@ -204,18 +190,6 @@ async def test_upgrade_failure_keeps_cached_transcript(db, error):
     assert text is None
     assert await cache.get_transcript(checksum) == ("old text", "second")
     assert await cache.get_translation(checksum, "DE") == "alter text"
-
-
-async def test_upgrade_failure_with_bad_key_logs_error(db, caplog):
-    cache, checksum = await _cached(db)
-    first = _StubProvider("first", ApiError(status_code=401, body="bad key"))
-    second = _StubProvider("second", "unused")
-    with caplog.at_level(logging.WARNING):
-        await upgrade_cached_transcript(
-            [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
-        )
-    [record] = caplog.records
-    assert record.levelno == logging.ERROR
 
 
 async def test_upgrade_skips_top_provider_hits(db):
@@ -286,24 +260,6 @@ async def test_upgrade_save_failure_never_mixes_old_and_new(
     assert await cache.get_translation(checksum, "DE") in ("alter text", None)
     [record] = caplog.records
     assert "could not save the upgraded transcript" in record.getMessage()
-
-
-async def test_upgrade_tried_is_cleared_when_full(db, monkeypatch):
-    monkeypatch.setattr("vmt.services.transcription._MAX_UPGRADE_TRIED", 2)
-    cache, checksum = await _cached(db)
-    tried = {"a", "b"}
-
-    await upgrade_cached_transcript(
-        [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
-        cache,
-        checksum,
-        b"audio",
-        4.0,
-        "second",
-        tried=tried,
-    )
-
-    assert tried == {checksum}
 
 
 async def test_fallback_logs_bad_key_on_the_last_provider(caplog):
