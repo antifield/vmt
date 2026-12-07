@@ -225,6 +225,27 @@ class Transcriber(commands.Cog):
 
     async def cog_unload(self):
         self.bot.tree.remove_command(self.select_menu.name, type=self.select_menu.type)
+        for upgrade in self._upgrades:
+            upgrade.cancel()
+
+    def _start_upgrade(
+        self, checksum: str, audio_bytes: bytes, duration: float, cached_provider: str
+    ) -> None:
+        # the top provider gets another go in the background for next time.
+        # free for the user, so no quota or usage
+        upgrade = asyncio.create_task(
+            upgrade_cached_transcript(
+                self.bot.providers,
+                self.bot.cache,
+                checksum,
+                audio_bytes,
+                duration,
+                cached_provider,
+                tried=self.upgrade_tried,
+            )
+        )
+        self._upgrades.add(upgrade)
+        upgrade.add_done_callback(self._upgrades.discard)
 
     def load_config(self):
         config_path = os.path.join(
@@ -398,22 +419,7 @@ class Transcriber(commands.Cog):
             from_cache = cached is not None
 
             if from_cache:
-                transcribed_text, cached_provider = cached
-                # the cached one goes out now, the top provider gets another go in the
-                # background for next time. free for the user, so no quota or usage
-                upgrade = asyncio.create_task(
-                    upgrade_cached_transcript(
-                        self.bot.providers,
-                        self.bot.cache,
-                        checksum,
-                        audio_bytes,
-                        duration,
-                        cached_provider,
-                        tried=self.upgrade_tried,
-                    )
-                )
-                self._upgrades.add(upgrade)
-                upgrade.add_done_callback(self._upgrades.discard)
+                transcribed_text, _provider = cached
             else:
                 allowed, seconds_remaining = await self.bot.usage.check_quota(
                     interaction.user.id, duration
@@ -480,6 +486,11 @@ class Transcriber(commands.Cog):
                 view.message = await interaction.followup.send(
                     embed=view.create_embed(), view=view, ephemeral=not public
                 )
+
+            # only once this request is done with the cached transcript and its
+            # translation, so it can't save an old-text translation after the upgrade
+            if cached is not None:
+                self._start_upgrade(checksum, audio_bytes, duration, cached[1])
 
         except EmptyTranscriptionError:
             await interaction.followup.send(

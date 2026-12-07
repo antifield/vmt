@@ -235,10 +235,16 @@ async def upgrade_cached_transcript(
     tried.add(checksum)
     try:
         text = await top.transcribe(audio_bytes)
-        await cache.store_transcript(checksum, text, top.name, duration)
-        await cache.delete_translations(checksum)
     except Exception as exc:
         _log_failure(top, exc, "keeping the cached transcript")
+        return None
+    # translations go first: if the save then fails, the old transcript is left with
+    # none and they're made again from it, never old translations on new text
+    try:
+        await cache.delete_translations(checksum)
+        await cache.store_transcript(checksum, text, top.name, duration)
+    except Exception:
+        log.exception("could not save the upgraded transcript, keeping the cached one")
         return None
     log.info("upgraded cached transcript from %s to %s", cached_provider, top.name)
     return text

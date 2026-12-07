@@ -258,25 +258,34 @@ async def test_upgrade_is_tried_once_per_clip(db):
     assert first.calls == 1
 
 
-async def test_upgrade_keeps_cached_transcript_when_saving_fails(db, monkeypatch):
+@pytest.mark.parametrize("broken_step", ["delete_translations", "store_transcript"])
+async def test_upgrade_save_failure_never_mixes_old_and_new(
+    db, monkeypatch, caplog, broken_step
+):
     cache, checksum = await _cached(db)
 
     async def broken(*args):
         raise RuntimeError("database gone")
 
-    monkeypatch.setattr(cache, "delete_translations", broken)
+    monkeypatch.setattr(cache, broken_step, broken)
 
-    text = await upgrade_cached_transcript(
-        [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
-        cache,
-        checksum,
-        b"audio",
-        4.0,
-        "second",
-        tried=set(),
-    )
+    with caplog.at_level(logging.WARNING):
+        text = await upgrade_cached_transcript(
+            [_StubProvider("first", "better text"), _StubProvider("second", "unused")],
+            cache,
+            checksum,
+            b"audio",
+            4.0,
+            "second",
+            tried=set(),
+        )
 
     assert text is None
+    assert await cache.get_transcript(checksum) == ("old text", "second")
+    # the old transcript keeps its own translation or has none, never the reverse
+    assert await cache.get_translation(checksum, "DE") in ("alter text", None)
+    [record] = caplog.records
+    assert "could not save the upgraded transcript" in record.getMessage()
 
 
 async def test_upgrade_tried_is_cleared_when_full(db, monkeypatch):
