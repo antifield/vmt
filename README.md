@@ -63,8 +63,9 @@ Every clip is checksummed and cached in a [libsql](https://github.com/tursodatab
 | `BOT_TOKEN`                  | Your Discord bot token from the [Developer Portal](https://discord.com/developers/applications)                    |
 | `DEEPL_API_KEY`              | Your [DeepL API](https://www.deepl.com/pro-api) key                                                                |
 | `DEEPL_FREE_API`             | Set to `true` if using DeepL's free tier (it uses a separate endpoint, `api-free.deepl.com`); defaults to `false`  |
-| `OPENAI_API_KEY`             | *Optional.* [OpenAI](https://platform.openai.com/) key for `gpt-4o-transcribe` transcription; takes precedence over ElevenLabs   |
-| `ELEVENLABS_API_KEY`         | *Optional.* [ElevenLabs](https://elevenlabs.io/) key for Scribe transcription; when neither key is set, falls back to free Google Speech Recognition |
+| `OPENAI_API_KEY`             | *Optional.* [OpenAI](https://platform.openai.com/) key for `gpt-4o-transcribe` transcription; only used when `TRANSCRIPTION_PROVIDERS` lists `openai` |
+| `ELEVENLABS_API_KEY`         | *Optional.* [ElevenLabs](https://elevenlabs.io/) key for Scribe transcription |
+| `TRANSCRIPTION_PROVIDERS`    | *Optional.* Comma-separated providers to try in order (`elevenlabs`, `openai`, `google`), for example `elevenlabs,openai,google`. On an error the next one is tried; providers without a key are skipped. Unset uses ElevenLabs if its key is set, otherwise free Google Speech Recognition |
 | `TURSO_DATABASE_URL`         | *Optional.* Remote [Turso](https://turso.tech/) database URL; unset uses a local file at `data/vmt.db`             |
 | `TURSO_AUTH_TOKEN`           | *Optional.* Auth token for the Turso database                                                                      |
 | `DAILY_LIMIT_SECONDS`        | *Optional.* Per-user daily audio quota in seconds; unset means unlimited                                            |

@@ -133,15 +133,47 @@ class GoogleProvider:
         return await asyncio.to_thread(self._transcribe_sync, audio_bytes)
 
 
-def get_provider(settings: Settings) -> TranscriptionProvider:
-    if settings.openai_api_key:
-        log.info("Using OpenAI for transcription")
+def _build_provider(name: str, settings: Settings) -> TranscriptionProvider:
+    # settings only lists a provider when its key is set, the asserts are for the type checker
+    if name == "openai":
+        assert settings.openai_api_key
         return OpenAIProvider(settings.openai_api_key)
-    if settings.elevenlabs_api_key:
-        log.info("Using ElevenLabs Scribe for transcription")
+    if name == "elevenlabs":
+        assert settings.elevenlabs_api_key
         return ElevenLabsProvider(settings.elevenlabs_api_key)
-    log.info(
-        "OPENAI_API_KEY and ELEVENLABS_API_KEY not set, "
-        "using Google Web Speech for transcription"
-    )
     return GoogleProvider()
+
+
+def get_providers(settings: Settings) -> list[TranscriptionProvider]:
+    log.info(
+        "Transcription providers, in order: %s",
+        ", ".join(settings.transcription_providers),
+    )
+    return [
+        _build_provider(name, settings) for name in settings.transcription_providers
+    ]
+
+
+async def transcribe_with_fallback(
+    providers: list[TranscriptionProvider], audio_bytes: bytes
+) -> tuple[str, str]:
+    """try each provider in order, return (text, name of the provider that worked)
+
+    an empty transcript is an answer, not an outage, so it does not move on to the
+    next provider. when every provider fails, the last error is raised
+    """
+    for index, provider in enumerate(providers):
+        try:
+            return await provider.transcribe(audio_bytes), provider.name
+        except EmptyTranscriptionError:
+            raise
+        except Exception as exc:
+            if index == len(providers) - 1:
+                raise
+            log.warning(
+                "%s transcription failed, falling back to %s: %s",
+                provider.name,
+                providers[index + 1].name,
+                exc,
+            )
+    raise AssertionError("unreachable")  # pragma: no cover
