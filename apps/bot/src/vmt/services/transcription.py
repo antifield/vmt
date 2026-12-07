@@ -22,6 +22,9 @@ _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 # the key was rejected or isn't allowed to do this, retrying won't help
 _AUTH_STATUS_CODES = {401, 403}
 
+# the cached transcript is already there, so an upgrade never keeps anyone waiting long
+_UPGRADE_TIMEOUT_SECS = 20.0
+
 
 class EmptyTranscriptionError(Exception):
     """the provider gave us nothing usable back for this audio"""
@@ -213,19 +216,25 @@ async def upgrade_cached_transcript(
     audio_bytes: bytes,
     duration: float,
     cached_provider: str,
+    *,
+    tried: set[str],
 ) -> str | None:
     """retry the top provider for a transcript a fallback made, None if we keep the cached one
 
     on success the cached transcript is replaced, and its translations are dropped
     because they were made from the old text. any failure, an empty transcript
-    included, just leaves the cache alone
+    included, just leaves the cache alone. tried holds the clips already given a go,
+    so a clip the top provider can't do isn't paid for again on every cache hit
     """
     top = providers[0]
     # with one provider there is no better one to go back to
-    if len(providers) < 2 or cached_provider == top.name:
+    if len(providers) < 2 or cached_provider == top.name or checksum in tried:
         return None
+    tried.add(checksum)
     try:
-        text = await top.transcribe(audio_bytes)
+        text = await asyncio.wait_for(
+            top.transcribe(audio_bytes), timeout=_UPGRADE_TIMEOUT_SECS
+        )
     except Exception as exc:
         _log_failure(top, exc, "keeping the cached transcript")
         return None

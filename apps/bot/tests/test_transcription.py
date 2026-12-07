@@ -1,3 +1,4 @@
+import asyncio
 import dataclasses
 import logging
 
@@ -181,7 +182,7 @@ async def test_upgrade_replaces_transcript_and_clears_translations(db):
     second = _StubProvider("second", "unused")
 
     text = await upgrade_cached_transcript(
-        [first, second], cache, checksum, b"audio", 4.0, "second"
+        [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
     )
 
     assert text == "better text"
@@ -198,7 +199,7 @@ async def test_upgrade_failure_keeps_cached_transcript(db, error):
     second = _StubProvider("second", "unused")
 
     text = await upgrade_cached_transcript(
-        [first, second], cache, checksum, b"audio", 4.0, "second"
+        [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
     )
 
     assert text is None
@@ -212,7 +213,7 @@ async def test_upgrade_failure_with_bad_key_logs_error(db, caplog):
     second = _StubProvider("second", "unused")
     with caplog.at_level(logging.WARNING):
         await upgrade_cached_transcript(
-            [first, second], cache, checksum, b"audio", 4.0, "second"
+            [first, second], cache, checksum, b"audio", 4.0, "second", tried=set()
         )
     [record] = caplog.records
     assert record.levelno == logging.ERROR
@@ -224,7 +225,7 @@ async def test_upgrade_skips_top_provider_hits(db):
     second = _StubProvider("second", "unused")
 
     text = await upgrade_cached_transcript(
-        [first, second], cache, checksum, b"audio", 4.0, "first"
+        [first, second], cache, checksum, b"audio", 4.0, "first", tried=set()
     )
 
     assert text is None
@@ -237,8 +238,47 @@ async def test_upgrade_skips_single_provider_setups(db):
     only = _StubProvider("google", "unused")
 
     text = await upgrade_cached_transcript(
-        [only], cache, checksum, b"audio", 4.0, "elevenlabs"
+        [only], cache, checksum, b"audio", 4.0, "elevenlabs", tried=set()
     )
 
     assert text is None
     assert only.calls == 0
+
+
+async def test_upgrade_is_tried_once_per_clip(db):
+    cache, checksum = await _cached(db)
+    first = _StubProvider("first", RuntimeError("down"))
+    second = _StubProvider("second", "unused")
+    tried: set[str] = set()
+
+    for _ in range(2):
+        await upgrade_cached_transcript(
+            [first, second], cache, checksum, b"audio", 4.0, "second", tried=tried
+        )
+
+    assert first.calls == 1
+
+
+async def test_upgrade_gives_up_on_a_slow_provider(db, monkeypatch):
+    monkeypatch.setattr("vmt.services.transcription._UPGRADE_TIMEOUT_SECS", 0.01)
+    cache, checksum = await _cached(db)
+
+    class _Slow:
+        name = "first"
+
+        async def transcribe(self, audio_bytes: bytes) -> str:
+            await asyncio.sleep(1)
+            return "too late"
+
+    text = await upgrade_cached_transcript(
+        [_Slow(), _StubProvider("second", "unused")],
+        cache,
+        checksum,
+        b"audio",
+        4.0,
+        "second",
+        tried=set(),
+    )
+
+    assert text is None
+    assert await cache.get_transcript(checksum) == ("old text", "second")

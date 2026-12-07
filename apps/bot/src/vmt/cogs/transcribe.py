@@ -198,6 +198,8 @@ class Transcriber(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config = self.load_config()
+        # clips whose fallback transcript already had an upgrade attempt this run
+        self.upgrade_tried: set[str] = set()
         self.max_duration = bot.settings.max_voice_message_duration
 
         # who picked which message and when, so we can forget stale picks later
@@ -403,6 +405,7 @@ class Transcriber(commands.Cog):
                     audio_bytes,
                     duration,
                     cached_provider,
+                    tried=self.upgrade_tried,
                 )
                 transcribed_text = upgraded or transcribed_text
             else:
