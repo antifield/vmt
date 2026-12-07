@@ -46,6 +46,12 @@ def test_get_providers_builds_listed_providers_in_order():
     ]
 
 
+def test_openai_client_has_explicit_timeout_and_no_sdk_retries():
+    provider = OpenAIProvider(api_key="sk-test")
+    assert provider._client.timeout == 60.0
+    assert provider._client.max_retries == 0
+
+
 class _StubProvider:
     def __init__(self, name, result):
         self.name = name

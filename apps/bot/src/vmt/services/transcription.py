@@ -56,7 +56,8 @@ class OpenAIProvider:
         from openai import OpenAI
 
         # max_retries=0 because retry_with_backoff handles retries for us
-        self._client = OpenAI(api_key=api_key, max_retries=0)
+        # the sdk default timeout is 10 minutes, far too long for a voice message
+        self._client = OpenAI(api_key=api_key, max_retries=0, timeout=60.0)
 
     def _transcribe_sync(self, audio_bytes: bytes) -> str:
         # discord voice messages are ogg/opus, the filename tells openai the format

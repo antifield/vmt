@@ -13,7 +13,7 @@ dependencies = [
     "SpeechRecognition>=3.10.0",
     "elevenlabs>=1.50.0",
     "libsql>=0.1.0",
-    "openai>=1.60.0",
+    "openai>=3",
 ]
 
 [dependency-groups]
