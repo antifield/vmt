@@ -12,6 +12,7 @@ from vmt.cache import checksum_of
 from vmt.services.transcription import (
     EmptyTranscriptionError,
     transcribe_with_fallback,
+    upgrade_cached_transcript,
 )
 
 log = logging.getLogger(__name__)
@@ -392,7 +393,18 @@ class Transcriber(commands.Cog):
             from_cache = cached is not None
 
             if from_cache:
-                transcribed_text, _provider = cached
+                transcribed_text, cached_provider = cached
+                # a fallback made this transcript, give the top provider another go.
+                # free for the user, so no quota check or usage here
+                upgraded = await upgrade_cached_transcript(
+                    self.bot.providers,
+                    self.bot.cache,
+                    checksum,
+                    audio_bytes,
+                    duration,
+                    cached_provider,
+                )
+                transcribed_text = upgraded or transcribed_text
             else:
                 allowed, seconds_remaining = await self.bot.usage.check_quota(
                     interaction.user.id, duration

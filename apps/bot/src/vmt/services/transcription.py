@@ -10,6 +10,7 @@ import pydub
 import speech_recognition as sr
 from elevenlabs.core.api_error import ApiError
 
+from vmt.cache import Cache
 from vmt.services.retry import retry_with_backoff
 from vmt.settings import Settings
 
@@ -17,6 +18,9 @@ log = logging.getLogger(__name__)
 
 # status codes worth trying again, rate limited or the server is just having a bad time
 _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+
+# the key was rejected or isn't allowed to do this, retrying won't help
+_AUTH_STATUS_CODES = {401, 403}
 
 
 class EmptyTranscriptionError(Exception):
@@ -45,6 +49,33 @@ def _should_retry_openai(exc: Exception) -> bool:
     if isinstance(exc, openai.APIStatusError):
         return exc.status_code in _RETRYABLE_STATUS_CODES
     return isinstance(exc, openai.APIConnectionError)
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    # openai's AuthenticationError and PermissionDeniedError are APIStatusErrors too
+    if isinstance(exc, ApiError):
+        return exc.status_code in _AUTH_STATUS_CODES
+    if type(exc).__module__.split(".")[0] == "openai":
+        import openai
+
+        return (
+            isinstance(exc, openai.APIStatusError)
+            and exc.status_code in _AUTH_STATUS_CODES
+        )
+    return False
+
+
+def _log_failure(provider: TranscriptionProvider, exc: Exception, doing: str) -> None:
+    # a bad key never fixes itself, so it gets error level where someone will see it
+    if _is_auth_error(exc):
+        log.error(
+            "%s rejected our credentials, the api key looks wrong, %s: %s",
+            provider.name,
+            doing,
+            exc,
+        )
+    else:
+        log.warning("%s transcription failed, %s: %s", provider.name, doing, exc)
 
 
 class OpenAIProvider:
@@ -171,10 +202,34 @@ async def transcribe_with_fallback(
         except Exception as exc:
             if index == len(providers) - 1:
                 raise
-            log.warning(
-                "%s transcription failed, falling back to %s: %s",
-                provider.name,
-                providers[index + 1].name,
-                exc,
-            )
+            _log_failure(provider, exc, f"falling back to {providers[index + 1].name}")
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+async def upgrade_cached_transcript(
+    providers: list[TranscriptionProvider],
+    cache: Cache,
+    checksum: str,
+    audio_bytes: bytes,
+    duration: float,
+    cached_provider: str,
+) -> str | None:
+    """retry the top provider for a transcript a fallback made, None if we keep the cached one
+
+    on success the cached transcript is replaced, and its translations are dropped
+    because they were made from the old text. any failure, an empty transcript
+    included, just leaves the cache alone
+    """
+    top = providers[0]
+    # with one provider there is no better one to go back to
+    if len(providers) < 2 or cached_provider == top.name:
+        return None
+    try:
+        text = await top.transcribe(audio_bytes)
+    except Exception as exc:
+        _log_failure(top, exc, "keeping the cached transcript")
+        return None
+    await cache.store_transcript(checksum, text, top.name, duration)
+    await cache.delete_translations(checksum)
+    log.info("upgraded cached transcript from %s to %s", cached_provider, top.name)
+    return text

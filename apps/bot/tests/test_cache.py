@@ -45,3 +45,19 @@ async def test_translation_cache_overwrite(db):
     await cache.store_translation(checksum, "DE", "v1")
     await cache.store_translation(checksum, "DE", "v2")
     assert await cache.get_translation(checksum, "DE") == "v2"
+
+
+async def test_delete_translations_clears_only_that_clip(db):
+    cache = Cache(db)
+    checksum = checksum_of(AUDIO)
+    other = checksum_of(b"other")
+
+    await cache.store_translation(checksum, "DE", "hallo welt")
+    await cache.store_translation(checksum, "FR", "bonjour le monde")
+    await cache.store_translation(other, "DE", "tschuss")
+
+    await cache.delete_translations(checksum)
+
+    assert await cache.get_translation(checksum, "DE") is None
+    assert await cache.get_translation(checksum, "FR") is None
+    assert await cache.get_translation(other, "DE") == "tschuss"
